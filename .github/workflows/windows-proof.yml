@@ -6,10 +6,20 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: windows-proof-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows:
     name: Windows / Python ${{ matrix.python-version }}
     runs-on: windows-2025-vs2026
+    timeout-minutes: 20
     env:
       PYTHONUTF8: "1"
     strategy:
@@ -19,10 +29,12 @@ jobs:
 
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -33,19 +45,19 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Run redacted harness
-        run: python .\scripts\run_agent_windows_lab.py --out .\artifacts --redact --json
+        run: python .\scripts\run_agent_windows_lab.py --out .\artifacts --redact
 
       - name: Verify redacted report
         run: python .\scripts\verify_redacted_report.py .\artifacts\agent-windows-lab-report.json
 
       - name: Run focused stdio repro
-        run: python .\scripts\run_agent_windows_lab.py --out .\artifacts\focused-stdio --case stdio --redact --json
+        run: python .\scripts\run_agent_windows_lab.py --out .\artifacts\focused-stdio --case stdio --redact
 
       - name: Verify focused redacted report
         run: python .\scripts\verify_redacted_report.py .\artifacts\focused-stdio\agent-windows-lab-report.json
 
       - name: Run agentic issue packet
-        run: python .\scripts\run_agent_windows_lab.py --out .\artifacts\issue-packet --case mcp --case browser --case shell --issue-target modelcontextprotocol-python-sdk --json
+        run: python .\scripts\run_agent_windows_lab.py --out .\artifacts\issue-packet --case mcp --case browser --case shell --issue-target modelcontextprotocol-python-sdk
 
       - name: Verify issue packet report
         run: python .\scripts\verify_redacted_report.py .\artifacts\issue-packet\agent-windows-lab-report.json
@@ -58,10 +70,13 @@ jobs:
       - name: Verify target-selection artifact
         run: python .\scripts\verify_shareable_artifact.py .\artifacts\target-selection
 
+      - name: Verify every file before uploading evidence
+        run: python .\scripts\verify_shareable_artifact.py .\artifacts
+
       - name: Upload redacted evidence
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-windows-lab-report-${{ matrix.python-version }}
+          retention-days: 14
           path: artifacts/
           if-no-files-found: error
