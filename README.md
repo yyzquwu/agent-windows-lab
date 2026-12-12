@@ -2,97 +2,59 @@
 
 [![Windows proof](https://github.com/yyzquwu/agent-windows-lab/actions/workflows/windows-proof.yml/badge.svg)](https://github.com/yyzquwu/agent-windows-lab/actions/workflows/windows-proof.yml)
 
-Agent Windows Lab is a small research and repro harness for the Windows edge
-cases that matter in agentic developer tools: MCP stdio framing, subprocess
-quoting, shell encoding, long paths, spaces, Unicode, and local runtime bridges.
+When an agent fails on Windows, I want to know which part broke. Did a shell change an argument? Did Python write a different newline? Could Node see the same Desktop folder as the user?
 
-The goal is to turn "Windows feels under-loved" into evidence that can become
-high-quality upstream issues or pull requests.
+I built this lab to isolate those questions and give upstream maintainers a small reproduction with the machine details removed.
 
-## Run
+## Reproduce one issue
+
+From PowerShell in the repository root, use Python 3.11 or 3.13 to check how a child process writes to stdout.
 
 ```powershell
-python .\scripts\run_agent_windows_lab.py --out .\artifacts
-python .\scripts\run_agent_windows_lab.py --out .\artifacts --redact
-python .\scripts\run_agent_windows_lab.py --out .\artifacts --case stdio --redact --json
-python .\scripts\run_agent_windows_lab.py --out .\artifacts --case subprocess --case encoding --redact
-python .\scripts\run_agent_windows_lab.py --out .\artifacts\issue-packet --case mcp --case browser --case shell --issue-target modelcontextprotocol-python-sdk
-python .\scripts\run_agent_windows_lab.py --out .\artifacts\filesystem-packet --case filesystem --case mcp --case shell --redact --issue-target modelcontextprotocol-servers
-python .\scripts\run_agent_windows_lab.py --out .\artifacts\python-sdk-session --case mcp-python-sdk-session --redact --issue-target modelcontextprotocol-python-sdk
-python .\scripts\run_agent_windows_lab.py --out .\artifacts\browser-use-mcp --case browser-use-mcp --redact --issue-target browser-use
-python .\scripts\select_upstream_target.py --out .\artifacts\target-selection --comment-template
+python .\scripts\run_agent_windows_lab.py --case stdio --out .\artifacts --redact --json
 python .\scripts\verify_redacted_report.py .\artifacts\agent-windows-lab-report.json
-python .\scripts\verify_shareable_artifact.py .\artifacts\target-selection
-python -m unittest discover -s tests
 ```
 
-The harness writes:
+Open `artifacts/agent-windows-lab-report.md` for the readable report. The matching JSON file is written even without `--json`, which also prints it to the terminal. A failed check returns exit code 1. Warnings flag observations worth investigating.
 
-- `artifacts/agent-windows-lab-report.json`
-- `artifacts/agent-windows-lab-report.md`
+On my [first Windows 11 run](docs/upstream-notes.md), text-mode stdout emitted CRLF, a child Python process defaulted to `cp1252`, and a 416-character nested path failed. Those results describe that machine. The focused checks include environment details so you can compare yours.
 
-Generated artifacts are ignored by Git because they can contain local machine
-paths. Use `--redact` before sharing report output as upstream evidence.
-The verifier script fails if redacted output still contains common absolute
-Windows, UNC, or POSIX tool paths.
+## Choose a case
 
-Use `--case` for focused, issue-ready repro reports. Available cases are
-`browser`, `browser-use-mcp`, `encoding`, `environment`, `filesystem`, `mcp`,
-`mcp-python-sdk-session`, `paths`, `shell`, `stdio`, and `subprocess`; repeat `--case` to
-combine them. Focused reports include the environment check automatically so the
-output still has useful Windows/runtime context for upstream maintainers. The
-`filesystem` case checks Windows Desktop known-folder resolution, Node
-`fs.statSync` visibility, spaces/Unicode paths, and long path behavior. The
-`mcp-python-sdk-session` case is opt-in for an installed `mcp` Python SDK and
-checks `ClientSession` lifecycle behavior. The `browser-use-mcp` case is opt-in
-for external process launch; set
-`AGENT_WINDOWS_LAB_BROWSER_USE_MCP_COMMAND` to a JSON command array such as
-`["uvx", "--from", "browser-use[cli]", "browser-use", "--mcp"]`.
-When that command is set, the `browser-use-mcp` case also runs a focused
-env-key probe for browser-use#4846: it compares direct MCP browser tool calls
-with `OPENAI_API_KEY` unset and with a redacted dummy key present. Override the
-dummy key with `AGENT_WINDOWS_LAB_BROWSER_USE_MCP_DUMMY_OPENAI_KEY` only when
-you intentionally need to test a different key shape. For source checkouts,
-set `AGENT_WINDOWS_LAB_BROWSER_USE_MCP_CWD` to the browser-use repo path. The
-startup probe runs there. The env-key probe keeps that cwd for cwd-dependent
-commands such as `uv run`, but auto-isolates `python -m browser_use.mcp`
-commands with the checkout on `PYTHONPATH` so a local `.env` does not
-contaminate the no-key baseline. Override isolation with
-`AGENT_WINDOWS_LAB_BROWSER_USE_MCP_ISOLATE_CWD=true` or `false`.
+Repeat `--case` to combine checks, or omit it for the full suite.
 
-Use `--issue-target` to generate a redacted upstream packet:
+| Cases | What I’m checking |
+| --- | --- |
+| `stdio`, `mcp` | Newlines and JSON-RPC framing over standard streams |
+| `subprocess`, `shell`, `encoding` | Argument quoting, working directories, Unicode, and child-process output |
+| `paths`, `filesystem` | Spaces, Unicode, long paths, and Windows Desktop resolution, including visibility from Node |
+| `environment`, `browser` | Runtime and browser tooling available on the machine |
+| `mcp-python-sdk-session` | Session lifecycle with the Python `mcp` package installed |
+| `browser-use-mcp` | Startup and browser tool calls through an explicitly configured external command |
 
-- `agent-windows-lab-report.json`
-- `agent-windows-lab-report.md`
-- `agent-windows-lab-issue.md`
+Run `python -m unittest discover -s tests` for the unit tests. The [Windows workflow](.github/workflows/windows-proof.yml) runs them alongside the report checks.
 
-Issue targets currently include `browser-use`, `modelcontextprotocol-python-sdk`,
-`modelcontextprotocol-servers`, and `microsoft-playwright-mcp`.
+## Prepare an issue
 
-Use `select_upstream_target.py` to scan active MCP/browser/agent repos, avoid
-already-logged contributions in `docs/contribution-log.json`, rank the next
-non-duplicate Windows issue or PR where a redacted packet would help, and write
-a maintainer-ready comment template with `--comment-template`.
+```powershell
+python .\scripts\run_agent_windows_lab.py --case filesystem --case mcp --issue-target modelcontextprotocol-servers --out .\artifacts\filesystem
+python .\scripts\verify_shareable_artifact.py .\artifacts\filesystem
+```
 
-## Current Focus
+`--issue-target` turns on redaction and adds `agent-windows-lab-issue.md` beside the two reports. Run the harness with `--help` to list targets, including the Python and TypeScript SDKs, Playwright MCP, and Browser Use. I review the files before sharing them because path checks can miss machine-specific details.
 
-The first contribution thesis is:
+With the GitHub CLI configured, I can also search for open issues and prepare a local comment draft. The selector checks the [contribution log](docs/contribution-log.json) for duplicates. The [research matrix](docs/research-matrix.md) explains which projects I track.
 
-> Agent frameworks are increasingly OS-touching software. On Windows, the most
-> valuable contribution lane is validating and fixing process, stdio, path,
-> encoding, and browser/computer-use bridge behavior.
+```powershell
+python .\scripts\select_upstream_target.py --out .\artifacts\target-selection --comment-template
+python .\scripts\verify_shareable_artifact.py .\artifacts\target-selection
+```
 
-See [docs/research-matrix.md](docs/research-matrix.md) for target repos and
-initial issue clusters.
+<details>
+<summary>Configure the optional Browser Use check</summary>
 
-## First Local Result
+`AGENT_WINDOWS_LAB_BROWSER_USE_MCP_COMMAND` accepts a JSON argument array, for example `["uvx", "--from", "browser-use[cli]", "browser-use", "--mcp"]`. Setting it allows the harness to launch that command. The probe for [browser-use#4846](https://github.com/browser-use/browser-use/issues/4846) compares an unset `OPENAI_API_KEY` with a dummy key. Use `AGENT_WINDOWS_LAB_BROWSER_USE_MCP_DUMMY_OPENAI_KEY` only to test a different dummy format.
 
-On 2026-05-31, the harness completed end-to-end on Windows 11 with:
+For a source checkout, set `AGENT_WINDOWS_LAB_BROWSER_USE_MCP_CWD` to its directory. The startup check runs there. For the key comparison, `python -m browser_use.mcp` runs in an isolated directory with the checkout on `PYTHONPATH` to keep the local `.env` out of the baseline. Commands like `uv run` keep their working directory. Set `AGENT_WINDOWS_LAB_BROWSER_USE_MCP_ISOLATE_CWD` to `true` or `false` to override that choice.
 
-- 5 passing checks
-- 3 warning/evidence checks
-- 51 passing unit tests
-
-The most useful findings were CRLF text-mode stdout, child Python stdout
-defaulting to `cp1252`, and long nested path failure at 416 characters. See
-[docs/upstream-notes.md](docs/upstream-notes.md).
+</details>
