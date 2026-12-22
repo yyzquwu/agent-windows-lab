@@ -120,22 +120,15 @@ def _run(
     encoding: str = "utf-8",
     timeout: int = 20,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
-    if text:
-        return subprocess.run(
-            args,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            encoding=encoding,
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
+    # Child probes do not read input. The agent host may be reading its own MCP pipe.
     return subprocess.run(
         args,
         cwd=cwd,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=False,
+        text=text,
+        encoding=encoding if text else None,
+        errors="replace" if text else None,
         timeout=timeout,
         check=False,
     )
@@ -409,17 +402,23 @@ def check_stdio_newline_framing() -> CheckResult:
         binary_run = _run([sys.executable, str(binary_script)], text=False)
         text_bytes = text_run.stdout
         binary_bytes = binary_run.stdout
-        text_has_crlf = b"\r\n" in text_bytes
-        binary_is_lf = binary_bytes.endswith(b"\n") and not binary_bytes.endswith(b"\r\n")
+        payload = message.encode()
+        text_has_crlf = text_bytes == payload + b"\r\n"
+        binary_is_lf = binary_bytes == payload + b"\n"
+        valid = (not text_run.returncode and not binary_run.returncode and binary_is_lf
+                 and (text_has_crlf or text_bytes == payload + b"\n"))
         return CheckResult(
             name="stdio_newline_framing",
-            status="warn" if text_has_crlf else "pass",
+            status="fail" if not valid else "warn" if text_has_crlf else "pass",
             summary=(
-                "Text-mode stdout emitted CRLF; strict MCP-style NDJSON readers should prefer binary/explicit framing."
+                "A child failed or returned an unexpected JSON frame." if not valid else
+                "Text-mode stdout emitted CRLF. Use explicit binary framing for strict NDJSON readers."
                 if text_has_crlf
                 else "Text-mode stdout emitted LF in this environment."
             ),
             details={
+                "text_returncode": text_run.returncode,
+                "binary_returncode": binary_run.returncode,
                 "text_stdout_hex": text_bytes.hex(),
                 "binary_stdout_hex": binary_bytes.hex(),
                 "text_has_crlf": text_has_crlf,
@@ -463,12 +462,15 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
         response: dict[str, Any] = {}
         try:
             response = json.loads(completed.stdout.decode("utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             pass
         ok = (
             completed.returncode == 0
+            and isinstance(response, dict)
             and response.get("jsonrpc") == "2.0"
             and response.get("id") == 1
+            and isinstance(response.get("result"), dict)
+            and "error" not in response
             and completed.stdout.endswith(b"\n")
             and not completed.stdout.endswith(b"\r\n")
         )
@@ -1537,6 +1539,8 @@ CASE_CHECKS: dict[str, tuple[CheckFn, ...]] = {
     "mcp": (check_stdio_newline_framing, check_mcp_stdio_jsonrpc_probe),
     "mcp-python-sdk-session": (check_mcp_python_sdk_session_lifecycle_probe,),
     "paths": (check_path_shapes, check_long_path_probe),
+    "python-argv": (check_subprocess_argument_roundtrip,),
+    "python-encoding": (check_python_child_stdout_encoding,),
     "shell": (check_shell_encoding_probe, check_shell_launch_context),
     "stdio": (check_stdio_newline_framing,),
     "subprocess": (check_subprocess_argument_roundtrip, check_node_argument_roundtrip),
@@ -1579,9 +1583,16 @@ def _case_check_functions(selected_cases: list[str]) -> list[CheckFn]:
     return check_fns
 
 
-def run_checks(cases: Iterable[str] | None = None) -> dict[str, Any]:
+def run_checks(cases: Iterable[str] | None = None, *, isolate_errors: bool = False) -> dict[str, Any]:
     selected_cases = _normalize_cases(cases)
-    checks = [check_fn() for check_fn in _case_check_functions(selected_cases)]
+    checks = []
+    for fn in _case_check_functions(selected_cases):
+        try:
+            checks.append(fn())
+        except (OSError, ValueError, LookupError, subprocess.SubprocessError):
+            if not isolate_errors:
+                raise
+            checks.append(CheckResult(fn.__name__.removeprefix("check_"), "fail", "Probe could not complete.", {}))
     counts: dict[str, int] = {}
     for check in checks:
         counts[check.status] = counts.get(check.status, 0) + 1
