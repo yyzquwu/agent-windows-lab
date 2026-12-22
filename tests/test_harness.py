@@ -66,7 +66,11 @@ class HarnessTests(unittest.TestCase):
                     self.assertEqual(check_stdio_newline_framing().status, "fail")
 
     def test_mcp_rejects_malformed_initialize_responses(self) -> None:
-        for data in (b"\xff", b"[]\n", b'{"jsonrpc":"2.0","id":1,"error":{}}\n'):
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "probe", "version": "1"}}
+        valid = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode() + b"\n"
+        for data in (b"\xff", b"[]\n", b'{"jsonrpc":"2.0","id":1,"error":{}}\n',
+                     valid.replace(b'"id": 1', b'"id": true'), valid + b"\n", b"[" * 2000 + b"\n",
+                     valid.replace(b", ", b",\n"), b'{"jsonrpc":"2.0","id":1,"result":{}}\n'):
             with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, data, b"")):
                 self.assertEqual(check_mcp_stdio_jsonrpc_probe().status, "fail")
 

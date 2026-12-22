@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from .harness import ARGUMENTS_WITH_SHELL_METACHARS, UNICODE_TOKEN, run_checks
+from .harness import ARGUMENTS_WITH_SHELL_METACHARS, CASE_CHECKS, UNICODE_TOKEN, _valid_initialize
 
 _LIMIT = 8
 _STATUS = ("pass", "skip", "warn", "fail")
@@ -15,6 +15,7 @@ _CASES = {
     "stdio": ("Line-delimited messages break on Windows", ("stdio_newline_framing",)),
     "mcp": ("MCP initialize hangs or fails to parse", ("stdio_newline_framing", "mcp_stdio_jsonrpc_probe")),
 }
+_PROBES = {fn.__name__.removeprefix("check_"): fn for case in _CASES for fn in CASE_CHECKS[case]}
 
 
 def list_probes() -> dict:
@@ -57,27 +58,26 @@ def _facts(name: str, d: dict) -> tuple[dict, bool, str]:
         step = "Write UTF-8 bytes with one LF per message to avoid text-mode newline translation."
         return {"text_has_crlf": crlf, "binary_is_lf": lf}, ok, step
     if name == "mcp_stdio_jsonrpc_probe":
-        resp = d["response"]
         lf = d["lf_framed"] is True
-        ok = (d["returncode"] == 0 and resp.get("jsonrpc") == "2.0" and resp.get("id") == 1
-              and isinstance(resp.get("result"), dict) and "error" not in resp)
+        ok = lf and d["returncode"] == 0 and _valid_initialize(d["response"])
         step = "Check initialize IDs and send logs to stderr so stdout contains only JSON-RPC."
-        return {"lf_framed": lf, "initialize_roundtrip": ok}, ok and lf, step
+        return {"lf_framed": lf, "initialize_roundtrip": ok}, ok, step
     raise KeyError(name)
 
 
-def _check(name: str, row: dict) -> dict:
-    status, evidence = row.get("status"), {}
+def _check(name: str) -> dict:
+    evidence = {}
     step = "Verify local Python and temporary directory access, then retry this case alone."
-    if status not in _STATUS:
-        status = "fail"
-    elif status != "skip":
-        try:
-            evidence, ok, step = _facts(name, row["details"])
+    try:
+        row = _PROBES[name]()
+        status = row.status if row.name == name and row.status in _STATUS else "fail"
+        if status != "skip":
+            evidence, ok, step = _facts(name, row.details)
             if status == "pass" and not ok:
                 status = "fail"
-        except (KeyError, TypeError, AttributeError):
-            status = "fail"
+    except Exception:
+        # A broken probe must never expose its exception or discard other checks.
+        status = "fail"
     return {"name": name, "status": status, "evidence": evidence, "next_step": step}
 
 
@@ -89,12 +89,7 @@ def diagnose_windows(cases: list[str]) -> dict:
         raise ValueError("Choose exact case names from list_probes().")
     selected = list(dict.fromkeys(cases))
     names = dict.fromkeys(name for c in selected for name in _CASES[c][1])
-    try:
-        rows = {r["name"]: r for r in run_checks(selected, isolate_errors=True)["checks"]}
-    except Exception:
-        # Never forward runtime details if the harness itself cannot start.
-        rows = {}
-    checks = [_check(n, rows.get(n, {})) for n in names]
+    checks = [_check(n) for n in names]
     counts = Counter(r["status"] for r in checks)
     return {
         "schema_version": 1, "cases": selected, "status": max(counts, key=_STATUS.index),

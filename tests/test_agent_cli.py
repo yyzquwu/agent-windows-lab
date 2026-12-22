@@ -8,8 +8,9 @@ import unittest
 from importlib.util import find_spec
 from pathlib import Path
 
-CMD = [sys.executable, "-m", "agent_windows_lab.agent_cli"]
-SRC = Path(__file__).resolve().parents[1] / "src"
+# The isolated CI run must exercise the installed wheel. Plain unittest also works from a checkout.
+CMD = [sys.executable, *(["-I"] if sys.flags.isolated else []), "-m", "agent_windows_lab.agent_cli"]
+SRC = None if sys.flags.isolated else Path(__file__).resolve().parents[1] / "src"
 TOOL = "diagnose_windows"
 ARGS = {"cases": ["mcp", "stdio"]}
 BAD = {"cases": ["mcp"], "command": "private"}

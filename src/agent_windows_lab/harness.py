@@ -427,6 +427,18 @@ def check_stdio_newline_framing() -> CheckResult:
         )
 
 
+_PROBE_RESULT = {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {},
+    "serverInfo": {"name": "probe", "version": "1"},
+}
+
+
+def _valid_initialize(response: object) -> bool:
+    return (isinstance(response, dict) and type(response.get("id")) is int
+            and response == {"jsonrpc": "2.0", "id": 1, "result": _PROBE_RESULT})
+
+
 def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
     with _temporary_directory(prefix="Agent Windows Lab ") as raw:
         root = Path(raw)
@@ -438,7 +450,7 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
             "response = {\n"
             "    'jsonrpc': '2.0',\n"
             "    'id': request.get('id'),\n"
-            "    'result': {'protocolVersion': '2025-06-18', 'serverInfo': {'name': 'probe'}}\n"
+            f"    'result': {_PROBE_RESULT!r}\n"
             "}\n"
             "sys.stdout.buffer.write(json.dumps(response, separators=(',', ':')).encode('utf-8') + b'\\n')\n",
             encoding="utf-8",
@@ -447,7 +459,8 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {"clientInfo": {"name": "agent-windows-lab"}, "protocolVersion": "2025-06-18"},
+            "params": {"clientInfo": {"name": "agent-windows-lab", "version": "1"},
+                       "capabilities": {}, "protocolVersion": "2025-06-18"},
         }
         payload = (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
         completed = subprocess.run(
@@ -459,32 +472,25 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
             timeout=20,
             check=False,
         )
-        response: dict[str, Any] = {}
+        raw = completed.stdout
+        framed = raw.endswith(b"\n") and raw.count(b"\n") == 1 and b"\r" not in raw
         try:
-            response = json.loads(completed.stdout.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            pass
-        ok = (
-            completed.returncode == 0
-            and isinstance(response, dict)
-            and response.get("jsonrpc") == "2.0"
-            and response.get("id") == 1
-            and isinstance(response.get("result"), dict)
-            and "error" not in response
-            and completed.stdout.endswith(b"\n")
-            and not completed.stdout.endswith(b"\r\n")
-        )
+            response = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            response = {}
+        ok = completed.returncode == 0 and framed and _valid_initialize(response)
         return CheckResult(
             name="mcp_stdio_jsonrpc_probe",
             status="pass" if ok else "fail",
-            summary="Round-tripped an MCP-style JSON-RPC initialize message over binary stdio with LF framing.",
+            summary=("Round-tripped one LF-framed MCP initialize message over binary stdio." if ok else
+                     "Expected a successful child exit and one LF-framed initialize response."),
             details={
                 "returncode": completed.returncode,
                 "request": request,
                 "response": response,
                 "stdout_hex": completed.stdout.hex(),
                 "stderr_hex": completed.stderr.hex(),
-                "lf_framed": completed.stdout.endswith(b"\n") and not completed.stdout.endswith(b"\r\n"),
+                "lf_framed": framed,
             },
         )
 
@@ -1583,16 +1589,9 @@ def _case_check_functions(selected_cases: list[str]) -> list[CheckFn]:
     return check_fns
 
 
-def run_checks(cases: Iterable[str] | None = None, *, isolate_errors: bool = False) -> dict[str, Any]:
+def run_checks(cases: Iterable[str] | None = None) -> dict[str, Any]:
     selected_cases = _normalize_cases(cases)
-    checks = []
-    for fn in _case_check_functions(selected_cases):
-        try:
-            checks.append(fn())
-        except (OSError, ValueError, LookupError, subprocess.SubprocessError):
-            if not isolate_errors:
-                raise
-            checks.append(CheckResult(fn.__name__.removeprefix("check_"), "fail", "Probe could not complete.", {}))
+    checks = [check_fn() for check_fn in _case_check_functions(selected_cases)]
     counts: dict[str, int] = {}
     for check in checks:
         counts[check.status] = counts.get(check.status, 0) + 1
