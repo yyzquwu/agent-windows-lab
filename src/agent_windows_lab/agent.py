@@ -1,5 +1,6 @@
 """Focused local diagnostics. Only fixed labels and boolean evidence leave the harness."""
 
+import shutil
 from collections import Counter
 
 from .harness import ARGUMENTS_WITH_SHELL_METACHARS, CASE_CHECKS, UNICODE_TOKEN, _valid_initialize
@@ -28,7 +29,9 @@ def list_probes() -> dict:
 
 def _facts(name: str, d: dict) -> tuple[dict, bool, str]:
     if name == "environment":
-        tools = {k: bool(d["tools"].get(k)) for k in ("python", "node", "git", "gh", "bash")}
+        tools = {k: bool(d["tools"].get(k)) for k in ("node", "git", "gh", "bash")}
+        tools["running_interpreter"] = bool(d["tools"].get("python"))
+        tools["python"] = shutil.which("python") is not None
         return tools, tools["python"], "Compare required tools with the agent process PATH."
     if name == "browser_agent_environment_probe":
         ok = d["profile_roundtrip"].get("token") == UNICODE_TOKEN
@@ -74,7 +77,7 @@ def _check(name: str) -> dict:
         if status != "skip":
             evidence, ok, step = _facts(name, row.details)
             if status == "pass" and not ok:
-                status = "fail"
+                status = "warn" if name == "environment" else "fail"
     except Exception:
         # A broken probe must never expose its exception or discard other checks.
         status = "fail"

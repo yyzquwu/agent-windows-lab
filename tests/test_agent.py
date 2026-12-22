@@ -62,6 +62,14 @@ class AgentTests(unittest.TestCase):
         self.assertIn(encoding["status"], ("pass", "warn"))
         self.assertEqual(encoding["evidence"]["unicode_roundtrip"], encoding["status"] == "pass")
 
+    @patch.dict(os.environ, {"PATH": ""})
+    def test_running_interpreter_does_not_imply_python_on_path(self):
+        result = diagnose_windows(["environment"])
+        self.assertEqual(result["status"], "warn")
+        tools = result["checks"][0]["evidence"]
+        self.assertTrue(tools["running_interpreter"])
+        self.assertFalse(tools["python"])
+
     @patch.dict(_PROBES, clear=True)
     def test_only_known_checks_and_boolean_facts_survive(self):
         d = dict(tools={"python": PRIVATE}, stdout=PRIVATE, stdout_encoding=PRIVATE, stderr=PRIVATE,
