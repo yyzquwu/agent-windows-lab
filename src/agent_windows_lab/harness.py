@@ -120,22 +120,15 @@ def _run(
     encoding: str = "utf-8",
     timeout: int = 20,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
-    if text:
-        return subprocess.run(
-            args,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            encoding=encoding,
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
+    # Child probes do not read input. The agent host may be reading its own MCP pipe.
     return subprocess.run(
         args,
         cwd=cwd,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=False,
+        text=text,
+        encoding=encoding if text else None,
+        errors="replace" if text else None,
         timeout=timeout,
         check=False,
     )
@@ -409,23 +402,41 @@ def check_stdio_newline_framing() -> CheckResult:
         binary_run = _run([sys.executable, str(binary_script)], text=False)
         text_bytes = text_run.stdout
         binary_bytes = binary_run.stdout
-        text_has_crlf = b"\r\n" in text_bytes
-        binary_is_lf = binary_bytes.endswith(b"\n") and not binary_bytes.endswith(b"\r\n")
+        payload = message.encode()
+        text_has_crlf = text_bytes == payload + b"\r\n"
+        binary_is_lf = binary_bytes == payload + b"\n"
+        valid = (not text_run.returncode and not binary_run.returncode and binary_is_lf
+                 and (text_has_crlf or text_bytes == payload + b"\n"))
         return CheckResult(
             name="stdio_newline_framing",
-            status="warn" if text_has_crlf else "pass",
+            status="fail" if not valid else "warn" if text_has_crlf else "pass",
             summary=(
-                "Text-mode stdout emitted CRLF; strict MCP-style NDJSON readers should prefer binary/explicit framing."
+                "A child failed or returned an unexpected JSON frame." if not valid else
+                "Text-mode stdout emitted CRLF. Use explicit binary framing for strict NDJSON readers."
                 if text_has_crlf
                 else "Text-mode stdout emitted LF in this environment."
             ),
             details={
+                "text_returncode": text_run.returncode,
+                "binary_returncode": binary_run.returncode,
                 "text_stdout_hex": text_bytes.hex(),
                 "binary_stdout_hex": binary_bytes.hex(),
                 "text_has_crlf": text_has_crlf,
                 "binary_is_lf": binary_is_lf,
             },
         )
+
+
+_PROBE_RESULT = {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {},
+    "serverInfo": {"name": "probe", "version": "1"},
+}
+
+
+def _valid_initialize(response: object) -> bool:
+    return (isinstance(response, dict) and type(response.get("id")) is int
+            and response == {"jsonrpc": "2.0", "id": 1, "result": _PROBE_RESULT})
 
 
 def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
@@ -439,7 +450,7 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
             "response = {\n"
             "    'jsonrpc': '2.0',\n"
             "    'id': request.get('id'),\n"
-            "    'result': {'protocolVersion': '2025-06-18', 'serverInfo': {'name': 'probe'}}\n"
+            f"    'result': {_PROBE_RESULT!r}\n"
             "}\n"
             "sys.stdout.buffer.write(json.dumps(response, separators=(',', ':')).encode('utf-8') + b'\\n')\n",
             encoding="utf-8",
@@ -448,7 +459,8 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {"clientInfo": {"name": "agent-windows-lab"}, "protocolVersion": "2025-06-18"},
+            "params": {"clientInfo": {"name": "agent-windows-lab", "version": "1"},
+                       "capabilities": {}, "protocolVersion": "2025-06-18"},
         }
         payload = (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
         completed = subprocess.run(
@@ -460,29 +472,25 @@ def check_mcp_stdio_jsonrpc_probe() -> CheckResult:
             timeout=20,
             check=False,
         )
-        response: dict[str, Any] = {}
+        raw = completed.stdout
+        framed = raw.endswith(b"\n") and raw.count(b"\n") == 1 and b"\r" not in raw
         try:
-            response = json.loads(completed.stdout.decode("utf-8"))
-        except json.JSONDecodeError:
-            pass
-        ok = (
-            completed.returncode == 0
-            and response.get("jsonrpc") == "2.0"
-            and response.get("id") == 1
-            and completed.stdout.endswith(b"\n")
-            and not completed.stdout.endswith(b"\r\n")
-        )
+            response = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            response = {}
+        ok = completed.returncode == 0 and framed and _valid_initialize(response)
         return CheckResult(
             name="mcp_stdio_jsonrpc_probe",
             status="pass" if ok else "fail",
-            summary="Round-tripped an MCP-style JSON-RPC initialize message over binary stdio with LF framing.",
+            summary=("Round-tripped one LF-framed MCP initialize message over binary stdio." if ok else
+                     "Expected a successful child exit and one LF-framed initialize response."),
             details={
                 "returncode": completed.returncode,
                 "request": request,
                 "response": response,
                 "stdout_hex": completed.stdout.hex(),
                 "stderr_hex": completed.stderr.hex(),
-                "lf_framed": completed.stdout.endswith(b"\n") and not completed.stdout.endswith(b"\r\n"),
+                "lf_framed": framed,
             },
         )
 
@@ -1537,6 +1545,8 @@ CASE_CHECKS: dict[str, tuple[CheckFn, ...]] = {
     "mcp": (check_stdio_newline_framing, check_mcp_stdio_jsonrpc_probe),
     "mcp-python-sdk-session": (check_mcp_python_sdk_session_lifecycle_probe,),
     "paths": (check_path_shapes, check_long_path_probe),
+    "python-argv": (check_subprocess_argument_roundtrip,),
+    "python-encoding": (check_python_child_stdout_encoding,),
     "shell": (check_shell_encoding_probe, check_shell_launch_context),
     "stdio": (check_stdio_newline_framing,),
     "subprocess": (check_subprocess_argument_roundtrip, check_node_argument_roundtrip),

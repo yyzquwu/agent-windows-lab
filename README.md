@@ -19,6 +19,30 @@ Open `artifacts/agent-windows-lab-report.md` for the readable report. The matchi
 
 On my [first Windows 11 run](docs/upstream-notes.md), text-mode stdout emitted CRLF, a child Python process defaulted to `cp1252`, and a 416-character nested path failed. Those results describe that machine. The focused checks include environment details so you can compare yours.
 
+## Diagnose a failure from an agent
+
+If an MCP client hangs during initialization, first check how the local Python process frames messages. Run these commands from PowerShell in this checkout with Python 3.11+.
+
+```powershell
+python -m pip install .
+agent-windows-lab --describe
+'{}' | agent-windows-lab --call list_probes
+'{"cases":["mcp","python-argv"]}' | agent-windows-lab --call diagnose_windows
+```
+
+If `text_has_crlf` and `binary_is_lf` are both true, text mode changed the newline. If `initialize_roundtrip` is also true, the local binary framing probe succeeded. Check how the failing program writes to stdout. This probe uses a small Python child and does not contact your actual server.
+
+For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) client, install `python -m pip install ".[mcp]"` from this checkout. Use the installed executable's full path if the client cannot find it on PATH.
+
+```json
+{"mcpServers":{"windows-lab":{"command":"agent-windows-lab","args":["--mcp"]}}}
+```
+
+- `list_probes` maps symptoms to seven focused cases. `diagnose_windows` accepts 1–8 case names and runs each requested check once. It can create temporary files and start fixed Python children. It never runs a supplied command, starts a browser or saves a report.
+- Results include status counts, boolean evidence and a suggested next step. Paths, raw logs and command output stay local. Inspect each check, including `warn` and `skip`. A failed probe preserves evidence from the others.
+- In `environment`, `running_interpreter` reports whether the current interpreter has an executable path. `python_on_path` checks for `python.exe` on Windows or `python` elsewhere in absolute PATH entries only. Windows may still find Python in the launching application's directory when this field is false.
+- `--call` reads one UTF-8 JSON object up to 64 KiB. A completed diagnostic exits 0, even if a probe failed. Invalid requests exit 2. Python integrations can import `list_probes` and `diagnose_windows` from `agent_windows_lab.agent`.
+
 ## Choose a case
 
 Repeat `--case` to combine checks, or omit it for the full suite.
@@ -27,6 +51,7 @@ Repeat `--case` to combine checks, or omit it for the full suite.
 | --- | --- |
 | `stdio`, `mcp` | Newlines and JSON-RPC framing over standard streams |
 | `subprocess`, `shell`, `encoding` | Argument quoting, working directories, Unicode, and child-process output |
+| `python-argv`, `python-encoding` | Isolate Python argument and Unicode round trips without Node or shell probes |
 | `paths`, `filesystem` | Spaces, Unicode, long paths, and Windows Desktop resolution, including visibility from Node |
 | `environment`, `browser` | Runtime and browser tooling available on the machine |
 | `mcp-python-sdk-session` | Session lifecycle with the Python `mcp` package installed |

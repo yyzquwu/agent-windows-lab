@@ -56,6 +56,24 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(result.details["binary_is_lf"], result.details)
         self.assertIn("text_has_crlf", result.details)
 
+    def test_stdio_rejects_broken_frames_and_failed_children(self) -> None:
+        good = subprocess.CompletedProcess([], 0, b'{"jsonrpc":"2.0","id":1,"result":"ok"}\n')
+        for bad in (subprocess.CompletedProcess([], 0, b""),
+                    subprocess.CompletedProcess([], 0, b"unrelated\n"),
+                    subprocess.CompletedProcess([], 1, good.stdout)):
+            for runs in ([bad, good], [good, bad]):
+                with patch("agent_windows_lab.harness._run", side_effect=runs):
+                    self.assertEqual(check_stdio_newline_framing().status, "fail")
+
+    def test_mcp_rejects_malformed_initialize_responses(self) -> None:
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "probe", "version": "1"}}
+        valid = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode() + b"\n"
+        for data in (b"\xff", b"[]\n", b'{"jsonrpc":"2.0","id":1,"error":{}}\n',
+                     valid.replace(b'"id": 1', b'"id": true'), valid + b"\n", b"[" * 2000 + b"\n",
+                     valid.replace(b", ", b",\n"), b'{"jsonrpc":"2.0","id":1,"result":{}}\n'):
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, data, b"")):
+                self.assertEqual(check_mcp_stdio_jsonrpc_probe().status, "fail")
+
     def test_python_child_stdout_encoding_probe_is_evidence_not_failure(self) -> None:
         result = check_python_child_stdout_encoding()
         self.assertIn(result.status, {"pass", "warn"})
@@ -796,6 +814,8 @@ class HarnessTests(unittest.TestCase):
                 "mcp",
                 "mcp-python-sdk-session",
                 "paths",
+                "python-argv",
+                "python-encoding",
                 "shell",
                 "stdio",
                 "subprocess",

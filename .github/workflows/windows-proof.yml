@@ -70,6 +70,14 @@ jobs:
       - name: Verify target-selection artifact
         run: python .\scripts\verify_shareable_artifact.py .\artifacts\target-selection
 
+      - name: Exercise the installed agent with a local MCP client
+        if: matrix.python-version == '3.13'
+        run: |
+          python -m pip install ".[mcp]"
+          python -m pip check
+          agent-windows-lab --describe
+          python -I -m unittest discover -s tests -p test_agent_cli.py
+
       - name: Verify every file before uploading evidence
         run: python .\scripts\verify_shareable_artifact.py .\artifacts
 

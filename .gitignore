@@ -3,6 +3,9 @@ __pycache__/
 .pytest_cache/
 .tmp/
 .venv/
+*.egg-info/
+dist/
+build/
 venv/
 artifacts/
 upstream/
