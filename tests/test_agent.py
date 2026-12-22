@@ -68,7 +68,18 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["status"], "warn")
         tools = result["checks"][0]["evidence"]
         self.assertTrue(tools["running_interpreter"])
-        self.assertFalse(tools["python"])
+        self.assertFalse(tools["python_on_path"])
+        self.assertIn("absolute PATH entries", result["checks"][0]["next_step"])
+
+    def test_python_on_absolute_path(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {"PATH": folder}):
+            exe = Path(folder) / ("python.exe" if os.name == "nt" else "python")
+            exe.touch(mode=0o755)
+            result = diagnose_windows(["environment"])
+            self.assertTrue(result["checks"][0]["evidence"]["python_on_path"])
+            self.assertNotIn(folder, json.dumps(result))
 
     @patch.dict(_PROBES, clear=True)
     def test_only_known_checks_and_boolean_facts_survive(self):

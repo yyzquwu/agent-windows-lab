@@ -1,7 +1,8 @@
 """Focused local diagnostics. Only fixed labels and boolean evidence leave the harness."""
 
-import shutil
+import os
 from collections import Counter
+from pathlib import Path
 
 from .harness import ARGUMENTS_WITH_SHELL_METACHARS, CASE_CHECKS, UNICODE_TOKEN, _valid_initialize
 
@@ -31,8 +32,13 @@ def _facts(name: str, d: dict) -> tuple[dict, bool, str]:
     if name == "environment":
         tools = {k: bool(d["tools"].get(k)) for k in ("node", "git", "gh", "bash")}
         tools["running_interpreter"] = bool(d["tools"].get("python"))
-        tools["python"] = shutil.which("python") is not None
-        return tools, tools["python"], "Compare required tools with the agent process PATH."
+        exe = "python.exe" if os.name == "nt" else "python"
+        paths = (Path(p) / exe for p in os.environ.get("PATH", "").split(os.pathsep))
+        found = any(p.is_absolute() and p.is_file() and os.access(p, os.X_OK) for p in paths)
+        tools["python_on_path"] = found
+        step = ("Compare required tools with the agent process PATH." if found else
+                f"No {exe} found in absolute PATH entries. Check PATH or use an absolute interpreter path.")
+        return tools, found, step
     if name == "browser_agent_environment_probe":
         ok = d["profile_roundtrip"].get("token") == UNICODE_TOKEN
         npx, browser = bool(d["npx"]), bool(d["found_browsers"])

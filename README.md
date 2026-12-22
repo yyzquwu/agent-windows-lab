@@ -40,7 +40,7 @@ For a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/serve
 
 - `list_probes` maps symptoms to seven focused cases. `diagnose_windows` accepts 1–8 case names and runs each requested check once. It can create temporary files and start fixed Python children. It never runs a supplied command, starts a browser or saves a report.
 - Results include status counts, boolean evidence and a suggested next step. Paths, raw logs and command output stay local. Inspect each check, including `warn` and `skip`. A failed probe preserves evidence from the others.
-- In `environment`, `running_interpreter` reports whether the current interpreter has an executable path. `python` reports whether a child could find the command by name. Launching a virtual environment by absolute path can leave the second value false.
+- In `environment`, `running_interpreter` reports whether the current interpreter has an executable path. `python_on_path` checks for `python.exe` on Windows or `python` elsewhere in absolute PATH entries only. Windows may still find Python in the launching application's directory when this field is false.
 - `--call` reads one UTF-8 JSON object up to 64 KiB. A completed diagnostic exits 0, even if a probe failed. Invalid requests exit 2. Python integrations can import `list_probes` and `diagnose_windows` from `agent_windows_lab.agent`.
 
 ## Choose a case
